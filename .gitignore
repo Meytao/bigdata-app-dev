@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Node / frontend
+node_modules/
+web/dist/
+*.local
+
+# 环境变量与密钥（.env.example 保留）
+.env
+.env.*
+!.env.example
+docker/.env
+.wbi_cache.json
+
+# 运行产物与日志
+logs/
+*.log
+*.pid
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Jupyter
+.ipynb_checkpoints/

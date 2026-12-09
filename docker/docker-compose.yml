@@ -1,0 +1,237 @@
+# =============================================================================
+# B 站弹幕大数据分析系统 — 统一 Docker Compose
+# =============================================================================
+# 一键启动:  cd docker && ./start.sh up
+# 一键停止:  cd docker && ./start.sh down
+# 状态检查:  cd docker && ./start.sh status
+# 数据卷:    全部 bind mount 到 ./volumes/<service>/,可进 git(轻量数据)
+#            ⚠️ 首次部署: ./start.sh init-db 导入 schema
+#            ⚠️ 从旧 ~/soft/* 迁移: ./start.sh up 自动停旧容器并接管数据
+# =============================================================================
+
+name: bigsys
+
+services:
+  # ---------------------------------------------------------------------------
+  # MySQL 8.3 — B 站视频/弹幕元数据(结构化、低更新)
+  # ---------------------------------------------------------------------------
+  mysql:
+    image: g2eyryzg5kmacr.xuanyuan.run/library/mysql:8.3.0
+    container_name: mysql
+    restart: unless-stopped
+    ports:
+      - "3306:3306"
+    tty: true
+    stdin_open: true
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-your_password}
+      TZ: Asia/Shanghai
+    volumes:
+      - ./volumes/mysql:/var/lib/mysql
+      - ./mysql/init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - bigsys
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-your_password}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  # ---------------------------------------------------------------------------
+  # PostgreSQL (bitnami) — 离线分析结果(词频/主题/词云/趋势/关键词/KG)
+  # ---------------------------------------------------------------------------
+  postgresql:
+    image: bitnami/postgresql:latest
+    container_name: postgresql-postgresql-1
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-myuser}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-your_password}
+      POSTGRES_DB: ${POSTGRES_DB:-mydb}
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8"
+      TZ: Asia/Shanghai
+    volumes:
+      - ./volumes/postgresql:/bitnami/postgresql
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - bigsys
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-myuser} -d ${POSTGRES_DB:-mydb}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  # ---------------------------------------------------------------------------
+  # Neo4j 5.20-community — 知识图谱(Video/Entity/Sentiment 节点 + 5 关系)
+  # ---------------------------------------------------------------------------
+  neo4j:
+    image: neo4j:5.20-community
+    container_name: neo4j
+    restart: unless-stopped
+    ports:
+      - "7474:7474"   # Browser
+      - "7687:7687"   # Bolt
+    environment:
+      NEO4J_AUTH: ${NEO4J_AUTH:-neo4j/bigsys_neo4j}
+      NEO4J_PLUGINS: '["apoc"]'
+      NEO4J_dbms_security_procedures_unrestricted: apoc.*
+      NEO4J_dbms_security_procedures_allowlist: apoc.*
+      # 1GB 堆 / 512MB 页缓存(本地小数据够用)
+      NEO4J_dbms_memory_heap_initial__size: 512m
+      NEO4J_dbms_memory_heap_max__size: 1024m
+      NEO4J_dbms_memory_pagecache_size: 512m
+      NEO4J_dbms_default__listen__address: 0.0.0.0
+    volumes:
+      - ./volumes/neo4j-data:/data
+      - ./volumes/neo4j-logs:/logs
+    networks:
+      - bigsys
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:7474 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  # ---------------------------------------------------------------------------
+  # Redis 7 — KG 端点 5min 缓存(X-Cache: HIT 命中 ~1ms)
+  # ---------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    command:
+      - redis-server
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - allkeys-lru
+      - --save
+      - "900 1"
+    volumes:
+      - ./volumes/redis:/data
+    networks:
+      - bigsys
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+  # ---------------------------------------------------------------------------
+  # Kafka 3.9.2 (KRaft 模式) + kafka-ui — 弹幕消息队列
+  # ---------------------------------------------------------------------------
+  kafka:
+    image: g2eyryzg5kmacr.xuanyuan.run/apache/kafka:3.9.2
+    container_name: kafka
+    restart: unless-stopped
+    ports:
+      - "9092:9092"
+    tty: true
+    stdin_open: true
+    user: "0:0"
+    environment:
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_NODE_ID: "1"
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      TZ: Asia/Shanghai
+    volumes:
+      - ./volumes/kafka:/tmp/kraft-combined-logs
+    networks:
+      - bigsys
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 8
+      start_period: 30s
+
+  kafka-ui:
+    image: g2eyryzg5kmacr.xuanyuan.run/provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
+    restart: unless-stopped
+    ports:
+      - "9999:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      - bigsys
+
+  # ---------------------------------------------------------------------------
+  # Flink 1.x (jobmanager + taskmanager) — 可选,项目已切到 PySpark SS
+  # 启动方式: docker compose --profile optional up flink-jobmanager flink-taskmanager
+  # ---------------------------------------------------------------------------
+  flink-jobmanager:
+    image: g2eyryzg5kmacr.xuanyuan.run/apache/flink:scala_2.12-java17
+    container_name: flink-jobmanager
+    profiles: ["optional"]
+    restart: unless-stopped
+    ports:
+      - "8082:8081"
+    command: jobmanager
+    environment:
+      JOB_MANAGER_RPC_ADDRESS: flink-jobmanager
+      TZ: Asia/Shanghai
+    volumes:
+      - ./flink/conf:/opt/flink/conf
+      - ./flink/jars:/opt/flink/usrlib
+    networks:
+      - bigsys
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8081/overview || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  flink-taskmanager:
+    image: g2eyryzg5kmacr.xuanyuan.run/apache/flink:scala_2.12-java17
+    container_name: flink-taskmanager
+    profiles: ["optional"]
+    restart: unless-stopped
+    command: taskmanager
+    depends_on:
+      flink-jobmanager:
+        condition: service_healthy
+    environment:
+      JOB_MANAGER_RPC_ADDRESS: flink-jobmanager
+      TASK_MANAGER_NUMBER_OF_TASK_SLOTS: 2
+      TZ: Asia/Shanghai
+    volumes:
+      - ./flink/conf:/opt/flink/conf
+      - ./flink/jars:/opt/flink/usrlib
+    networks:
+      - bigsys
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f 'taskexecutor' >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+
+# =============================================================================
+# 网络 — 统一 bigsys 桥接
+# =============================================================================
+networks:
+  bigsys:
+    driver: bridge
+    name: bigsys
