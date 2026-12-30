@@ -3,7 +3,7 @@
 跑真实的 Spark 作业,验证三个交付物:
   1. subprocess 跑 `python -m spark_jobs.cooccurrence --min-count 1` 退出 0
   2. 跑完后 PG entity_cooccurrence COUNT > 0
-  3. /home/user/bigsys/data/kg_csv/edges_cooccur.csv 文件存在
+  3. 作业运行后 data/kg_csv/edges_cooccur.csv 生成（中间产物，不随仓库分发）
 """
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ class TestCooccurrence:
         assert n > 0, f"entity_cooccurrence 应有行,实际 {n}"
 
     def test_edges_csv(self):
-        """/home/user/bigsys/data/kg_csv/edges_cooccur.csv 存在。"""
+        """作业跑完后 data/kg_csv/edges_cooccur.csv 应存在。"""
         csv_path = ROOT / "data" / "kg_csv" / "edges_cooccur.csv"
         assert csv_path.exists(), f"缺少 CSV: {csv_path}"
         # 至少要有表头

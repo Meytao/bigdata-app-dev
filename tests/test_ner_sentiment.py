@@ -3,7 +3,7 @@
 覆盖:
 1. test_local_test_mode_runs — `python -m spark_jobs.ner_sentiment --mode local-test` 退出码 0
 2. test_pg_writes — 跑完后 PG `entity` 表行数 > 0
-3. test_csv_written — `data/kg_csv/entities.csv` 存在且 header 含 `entity_id,name,type`
+3. test_csv_written — 作业跑完后 `data/kg_csv/entities.csv` 存在且 header 含 `entity_id,name,type`
 4. test_local_test_limit — 显式 `--limit 5` 应仍能跑通(子集)
 """
 from __future__ import annotations

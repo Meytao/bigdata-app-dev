@@ -262,6 +262,14 @@ def main() -> int:
 
     if args.local_test and not args.input_json:
         args.input_json = str(Path(__file__).resolve().parent.parent / "data" / "sample_danmaku.jsonl")
+        if not Path(args.input_json).exists():
+            print(
+                f"缺少本地样本 {args.input_json}\n"
+                "请先运行：python scripts/make_sample_danmaku.py\n"
+                "（或用 --input-json 指定自己的 JSONL 文件）",
+                file=sys.stderr,
+            )
+            return 2
 
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s [%(name)s] %(levelname)s: %(message)s")

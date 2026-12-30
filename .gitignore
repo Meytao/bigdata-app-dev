@@ -23,6 +23,13 @@ logs/
 *.log
 *.pid
 
+# 分析中间产物与采集数据（本地跑流水线后生成，不随仓库分发）
+data/kg_csv/
+data/sample_danmaku.jsonl
+data/jieba_userdict.txt
+data/hanlp_userdict.txt
+data/titles.csv
+
 # 编辑器 / 系统
 .vscode/
 .idea/

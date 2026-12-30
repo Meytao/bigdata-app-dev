@@ -1,6 +1,6 @@
 # Danmaku Insights · B 站弹幕大数据分析系统
 
-> 大数据应用系统开发课程项目 —— 一套从采集到图谱可视化的端到端视频内容分析平台。
+一套从采集到图谱可视化的端到端视频内容分析平台。
 
 自动采集 B 站热门视频与弹幕，经消息队列与 Spark 批 / 流计算完成分词、词频、词云、TF-IDF / TextRank 关键词、LDA 主题、情感分析、命名实体识别与实体共现；结果写入关系型数据库与 Neo4j 知识图谱，再由 FastAPI 提供 REST 接口、Vue 3 前端完成视频浏览、趋势对比、分类聚合与图谱可视化。支持在页面上直接输入关键词，触发「搜索 → 采集 → 全流水线分析 → 装载图谱」的一键任务。
 
@@ -12,7 +12,7 @@
 
 **离线与流式计算**（`spark_jobs/`、`flink_jobs/`）：
 
-| 作业 | 说明 | 落地表 |
+| 计算任务 | 说明 | 落地表 |
 | --- | --- | --- |
 | `flink_jobs/cleaner.py` | PySpark Structured Streaming 消费 Kafka：去 HTML / emoji / 纯数字 / 纯标点、过滤长度 < 2、按 `(video_id, content)` 去重，分区写 HDFS Parquet | HDFS `/bigsys/cleaned_danmaku` |
 | `word_freq.py` / `wordcloud.py` | jieba 分词 + 停用词 + 词性过滤，产出词频与词云 | PG `word_freq`、`wordcloud_data` |
@@ -85,20 +85,21 @@ bigdata-app-dev/
 ├── crawler/                  # B 站采集：bilibili_session.py(WBI 签名/限速/退避)
 │                             #   · popular_crawler.py(热门视频 → MySQL)
 │                             #   · danmaku_crawler.py(弹幕 → Kafka) · pipeline.py(端到端)
-├── spark_jobs/               # PySpark 离线作业：spark_common.py · nlp_common.py · word_freq.py
+├── spark_jobs/               # PySpark 离线计算任务：spark_common.py · nlp_common.py · word_freq.py
 │                             #   · wordcloud.py · keyword_extract.py · textrank_keywords.py
 │                             #   · lda_topics.py · danmaku_trend.py · ner_sentiment.py · cooccurrence.py
 ├── flink_jobs/cleaner.py     # 实时弹幕清洗（PySpark Structured Streaming）
 ├── scripts/                  # 运维与一次性脚本：check_all · inspect_kafka · neo4j_incremental
 │                             #   · neo4j_import · backfill_video_category · build_jieba_userdict
 │                             #   · crawl_missing_danmaku · download_hanlp_models · load_test_search
+│                             #   · make_sample_danmaku（生成本地调试用的合成弹幕样本）
 ├── web/                      # Vue 3 前端：package.json · vite.config.js · index.html
 │                             #   src/(main.js · App.vue · router/ · api/client.js · stores/ ·
 │                             #        components/ · views/)
 ├── sql/                      # DDL：MySQL / PostgreSQL / 知识图谱表
 ├── tests/                    # pytest 套件（18 个 test_*.py + conftest.py）
 ├── docker/                   # docker-compose.yml + Makefile + start.sh
-├── data/                     # 用户词典、弹幕样本、Neo4j 装载 CSV
+├── data/                     # 运行时产物目录（见「数据与产物」一节，产物不入库）
 ├── stopwords/                # 通用/广告/色情/政治/违法/网址 停用词 + 情感词典
 └── config.py  pytest.ini  .env.example
 ```
@@ -180,9 +181,9 @@ Vite 已配置 `/api` → `http://localhost:8000` 代理，无需额外处理跨
 
 其他前端脚本：`npm run build`（产物 `dist/`）、`npm run test:unit`（Vitest）。
 
-### 4. 采集与分析（可选）
+### 4. 采集与分析
 
-先跑采集，再按「离线与流式计算」表逐个执行 `python -m spark_jobs.<模块名>`（各作业均支持 `--local-test`，本地小规模跑通且不写库），最后装载知识图谱：
+先跑采集，再按「离线与流式计算」表逐个执行 `python -m spark_jobs.<模块名>`（各计算任务均支持 `--local-test`，本地小规模跑通且不写库），最后装载知识图谱：
 
 ```bash
 python -m crawler.pipeline --pages 10 --limit 20 --workers 5   # 热门/搜索 → MySQL → 弹幕 → Kafka
@@ -194,21 +195,23 @@ python scripts/neo4j_incremental.py                            # 装载知识图
 
 ---
 
-## 数据与任务
+## 数据与产物
 
 **MySQL**：`videos`（视频元数据与分类）、`crawl_log`（抓取日志）、`search_task`（搜索任务）。
 **PostgreSQL**：`word_freq`、`topic_words`、`wordcloud_data`、`danmaku_trend`、`video_keywords`、`entity`、`entity_mention`、`entity_cooccurrence`、`video_sentiment`。
 **Neo4j**：节点 `Video`（BV 号）、`Entity`（实体 id）、`Sentiment`（positive / neutral / negative）、`Keyword`；关系 `(Video)-[:MENTIONS {count}]->(Entity)`、`(Entity)-[:CO_OCCUR {count, video_count}]->(Entity)`、`(Video)-[:BELONGS_TO]->(Sentiment)`。
 
-`data/` 目录：
+`data/` 目录下的文件是**本地运行后生成的产物**，不在版本库里，需要时按下面的方式生成：
 
-| 文件 | 内容 |
-| --- | --- |
-| `jieba_userdict.txt` / `hanlp_userdict.txt` | jieba 与 HanLP 用户词典，由 `scripts/build_jieba_userdict.py` 依据视频标题 / 作者生成 |
-| `sample_danmaku.jsonl` | 弹幕 JSONL 样本，供离线调试与 `--local-test` 使用 |
-| `kg_csv/entities.csv` | 实体节点导出（`entity_id,name,type`） |
-| `kg_csv/mentions.csv` / `kg_csv/sentiments.csv` | 视频—实体提及边、视频—情感分布导出 |
-| `kg_csv/edges_cooccur.csv` | 实体共现边导出（`entity_a,entity_b,count,video_count`） |
+| 文件 | 内容 | 如何生成 |
+| --- | --- | --- |
+| `kg_csv/entities.csv` | 实体节点导出（`entity_id,name,type`） | `python -m spark_jobs.ner_sentiment` |
+| `kg_csv/mentions.csv` / `kg_csv/sentiments.csv` | 视频—实体提及边、视频—情感分布导出 | `python -m spark_jobs.ner_sentiment` |
+| `kg_csv/edges_cooccur.csv` | 实体共现边导出（`entity_a,entity_b,count,video_count`） | `python -m spark_jobs.cooccurrence` |
+| `jieba_userdict.txt` / `hanlp_userdict.txt` | jieba 与 HanLP 用户词典，依据视频标题 / 作者生成 | `python scripts/build_jieba_userdict.py` |
+| `sample_danmaku.jsonl` | 弹幕 JSONL 样本，供离线调试与 `--local-test` 使用 | `python scripts/make_sample_danmaku.py`（合成数据） |
+
+> 真实弹幕与真实视频元数据来自 B 站公开接口，仅存在于你自己的 MySQL / Kafka / HDFS 中。`scripts/make_sample_danmaku.py` 生成结构一致的合成样本，用于在无网络、无平台数据的情况下跑通 `--local-test` 链路。
 
 `stopwords/` 目录：`stopword.txt`（通用停用词）与 `广告.txt`、`色情类.txt`、`政治类.txt`、`涉枪涉爆违法信息关键词.txt`、`网址.txt` 五类过滤词表，以及情感词典 `sentiment_pos.txt` / `sentiment_neg.txt`（这两个文件不参与停用词加载）。停用词由 `spark_jobs/spark_common.py:load_stopwords()` 统一加载。
 
@@ -226,18 +229,15 @@ pytest -m "not integration"   # 排除需要真实 Kafka/MySQL/PG 的集成测�
 pytest -m network             # 运行需要真实网络的用例
 ```
 
-覆盖范围：爬虫纯函数（热门 / 弹幕 / 会话签名）、Spark 作业核心算法（词频、词云、TF-IDF、TextRank、LDA、共现）、实时清洗规则、分词与词性过滤、停用词加载、NLP 公共模块、任务队列状态机与取消、API 端点（`FastAPI TestClient`，含知识图谱与搜索接口）。
+覆盖范围：爬虫纯函数（热门 / 弹幕 / 会话签名）、Spark 计算任务核心算法（词频、词云、TF-IDF、TextRank、LDA、共现）、实时清洗规则、分词与词性过滤、停用词加载、NLP 公共模块、任务队列状态机与取消、API 端点（`FastAPI TestClient`，含知识图谱与搜索接口）。
 
 前端使用 Vitest：`cd web && npm run test:unit`。
 
 ---
 
-## 说明
+## 注意事项
 
-- 本仓库为课程项目的清理版本：**课程报告 / 答辩文档与大体量原始数据集已移除**，仅保留源码、DDL、脚本、测试与少量示例数据。
-- `data/kg_csv/` 下的知识图谱 CSV 导出（节点、提及、情感、共现边）**已随仓库保留**，可直接用于 `scripts/neo4j_incremental.py` 装载或分析。
-- 抓取数据保留来源平台的原始字段与校名，仓库内不含个人身份信息。
 - `api/task_manager.py`、`spark_jobs/ner_sentiment.py`、`docker/Makefile` 与 `docker/start.sh` 中存在硬编码的 Python 解释器绝对路径，迁移到新环境前请改成本机路径（或改为 `python` / `python3`）。`docker/volumes/` 下的数据目录，以及 `.env`、`.wbi_cache.json` 同属运行时产物，不应提交到版本库。
 - 仓库未提供 `requirements.txt`，上文依赖清单由源码 import 反推得到；各服务版本以 `docker/docker-compose.yml` 为准。
 - `scripts/neo4j_import.py` 是尚未实现的占位脚本（抛出 `NotImplementedError`），实际装载请使用 `scripts/neo4j_incremental.py`。
-- 数据来源为 B 站公开接口，采集时请遵守平台规则与 robots 协议，控制请求频率，仅用于学习研究。
+- 采集时请遵守平台规则与 robots 协议，控制请求频率。
